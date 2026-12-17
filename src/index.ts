@@ -1,16 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import WebSocket from 'ws'
 import { Schema } from '@auto-mas/plugin-sdk/server/schema'
-import { channelFeature, eventFields, jsonObject, notificationText } from './shared/notifications/channel.ts'
+import { channelFeature, jsonObject, splitText } from '@auto-mas/plugin-sdk/server/notifications/channel'
 import { NotificationError } from '@auto-mas/plugin-sdk/server/notifications/service'
 
-const Config = Schema.object({ apiKey: Schema.string().role('secret').required().description('中国移动新消息 Channel API Key'), ...eventFields })
+const Config = Schema.object({ apiKey: Schema.string().role('secret').required().description('中国移动新消息 Channel API Key') })
 const endpoint = 'wss://5gvas01.cmicmaap.com/gtw-ai/openclaw/ws/msg'
 
 export async function submitCmcc(apiKey: string, text: string, signal: AbortSignal) {
   const key = apiKey.trim()
   if (!/^(ak|app)_[\w-]{1,512}$/u.test(key)) throw new NotificationError('中国移动新消息 API Key 格式无效')
-  const characters = Array.from(text)
+  const chunks = splitText(text, 2000)
   const lifetime = AbortSignal.any([signal, AbortSignal.timeout(15_000)])
   lifetime.throwIfAborted()
   await new Promise<void>((resolve, reject) => {
@@ -45,9 +45,9 @@ export async function submitCmcc(apiKey: string, text: string, signal: AbortSign
       if (message.type !== 'auth_ok' || authorized) return
       authorized = true
       void (async () => {
-        for (let offset = 0; offset < characters.length; offset += 2000) {
+        for (const content of chunks) {
           lifetime.throwIfAborted()
-          await send({ type: 'send', apiKey: key, to: key, content: characters.slice(offset, offset + 2000).join(''),
+          await send({ type: 'send', apiKey: key, to: key, content,
             messageId: `automas_${randomUUID().replaceAll('-', '')}` })
         }
         finish()
@@ -58,8 +58,9 @@ export async function submitCmcc(apiKey: string, text: string, signal: AbortSign
 
 export default function createFeature() {
   return channelFeature({ id: 'notification-cmcc', name: '中国移动新消息通知', description: '通过中国移动新消息渠道提交通知', config: Config,
-    async send(config, message, signal) {
-      await submitCmcc(config.apiKey, notificationText(message), signal)
+    capabilities: { format: 'text' },
+    async send(config, message, { signal }) {
+      await submitCmcc(config.apiKey, `${message.title}\n${message.text}`, signal)
       return 'submitted'
     },
   })
